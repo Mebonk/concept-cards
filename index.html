@@ -65,6 +65,10 @@ main{max-width:640px;margin:0 auto;padding:0 14px 40px}
 .gtog.editing{border-style:dashed}
 .gtog .gx{margin-left:8px;padding:2px 4px;opacity:.75}
 .gtog.arm{border-color:#c0392b;color:#ff7b72}
+.gtog.marked{border-color:#c0392b;color:#ff7b72;text-decoration:line-through;opacity:.8}
+.markbar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0 0;padding:10px 12px;border:1px solid #c0392b;border-radius:12px;font-size:14px}
+.markbar button{border:0;border-radius:9px;padding:8px 12px;font-size:14px;background:var(--thumb);color:var(--ink)}
+.markbar .del{background:#c0392b;color:#fff;font-weight:600}
 .gtog.renaming{padding:3px 8px}
 .gtog .gedit{border:0;background:transparent;box-shadow:none;padding:2px 4px;margin:0;width:auto;min-width:56px;color:inherit}
 .gtog.dropt{outline:2px solid var(--accent);background:var(--thumb)}
@@ -407,7 +411,6 @@ button.chip{border:0;font:inherit;font-size:12px;cursor:pointer}
     <div class="lhead" style="margin-bottom:12px"><h2 id="pTitle" style="margin:0">Filter by genre</h2><button type="button" id="pedit" class="lre">✎ Edit</button></div>
     <div class="gpick" id="pgroups" style="margin-bottom:12px"></div>
     <div class="gadd" id="pgnew" hidden style="margin:0 0 12px"><input type="text" id="pgname" placeholder="New group (e.g. Anime)" autocomplete="off"><button type="button" id="pgadd">Add</button></div>
-    <div id="pgstart" hidden style="margin:0 0 12px"><div class="gempty" style="margin:0 0 6px">Start with tabs from other groups <button type="button" id="pgmode" class="lre">Copy</button></div><div class="gpick" id="pgpick"></div></div>
     <div class="gpick" id="pchips"></div>
     <div class="gempty" style="margin-top:10px">Tap a genre to show it, tap again to remove it. With several selected, only cards that have all of them are shown.</div>
     <div class="actions">
@@ -828,44 +831,30 @@ function drawGenreLayer() {
     const g0 = regGroups.slice().sort((a, b) => a.name.localeCompare(b.name))[0];
     layerGroup = sel ? gidOf(sel) : (layerDefault !== null && gs.some(g => gidOf(g) === layerDefault)) ? layerDefault : first ? gidOf(first) : g0 ? g0.id : '';
   }
-  groupChips($('pgroups'), layerGroup, gs.some(g => !gidOf(g)) || !regGroups.length, id => { layerGroup = id; rememberGroup(id); if (genreFilter.length) setGenres([]); else drawGenreLayer(); }, () => { $('pgnew').hidden = false; $('pgstart').hidden = false; pgSel.clear(); drawPgPick(); $('pgname').focus(); });
+  groupChips($('pgroups'), layerGroup, gs.some(g => !gidOf(g)) || !regGroups.length, id => { layerGroup = id; rememberGroup(id); if (genreFilter.length) setGenres([]); else drawGenreLayer(); }, () => { $('pgnew').hidden = false; $('pgname').focus(); });
   const box = $('pchips'); box.textContent = '';
   const mine = gs.filter(g => gidOf(g) === layerGroup).sort(gOrd);
   if (!mine.length) { const e = document.createElement('span'); e.className = 'gempty'; e.textContent = 'No genres in this group yet.'; box.append(e); }
   mine.forEach(g => {
     const b = document.createElement('button'); b.type = 'button';
     b.className = 'gtog' + (genreFilter.includes(g.id) ? ' on' : ''); b.textContent = g.name; b.dataset.gid = g.id;
-    if (genreEdit) { b.classList.add('editing'); const x = document.createElement('span'); x.className = 'gx'; x.textContent = '✕'; b.append(x); }
-    b.onclick = e => { if (genreEdit) { if (e.target.classList.contains('gx')) askDeleteGenre(g, b); else renameInline(b, 'genre', g.id); return; } toggleGenre(g.id); };
+    if (genreEdit) { b.classList.add('editing'); if (markedTabs.has(g.id)) b.classList.add('marked'); const x = document.createElement('span'); x.className = 'gx'; x.textContent = markedTabs.has(g.id) ? '↺' : '✕'; b.append(x); }
+    b.onclick = e => { if (genreEdit) { if (e.target.classList.contains('gx')) toggleMark(g.id); else renameInline(b, 'genre', g.id); return; } toggleGenre(g.id); };
     box.append(b);
   });
-  chipReorder(box, drawGenreLayer);
+  chipReorder(box, drawGenreLayer); renderMarkBar(box);
   $('pclear').disabled = !genreFilter.length; $('pclear').style.opacity = genreFilter.length ? '' : '.45';
 }
-const pgSel = new Set(); let pgMove = false;
-function drawPgPick() {
-  const b = $('pgpick'); b.textContent = ''; $('pgmode').textContent = pgMove ? 'Move' : 'Copy';
-  const gname = g => { const x = regGroups.find(y => y.id === g.groupId); return x ? x.name : unLabel(); };
-  regG.slice().sort((a, c) => gname(a).localeCompare(gname(c)) || gOrd(a, c)).forEach(g => {
-    const t = document.createElement('button'); t.type = 'button'; t.className = 'gtog' + (pgSel.has(g.id) ? ' on' : ''); t.textContent = g.name + ' · ' + gname(g);
-    t.onclick = () => { if (pgSel.has(g.id)) pgSel.delete(g.id); else pgSel.add(g.id); drawPgPick(); }; b.append(t);
-  });
-}
-$('pgmode').onclick = () => { pgMove = !pgMove; drawPgPick(); };
 const addPGroup = async () => {
   const g = await makeGroup($('pgname').value); if (!g) return;
-  let k = 0; const picks = regG.filter(x => pgSel.has(x.id));   // tabs picked from other groups: copied as new tabs, or moved with their cards
-  for (const src of picks) { if (pgMove) await put('genres', { ...src, groupId: g.id, order: k++ }); else await put('genres', { id: uid(), name: src.name, groupId: g.id, order: k++ }); }
-  if (picks.length) { regG = await all('genres'); toast(pgMove ? 'Moved ' + picks.length + ' tab' + (picks.length === 1 ? '' : 's') + ' into the new group' : 'New group has ' + picks.length + ' tab' + (picks.length === 1 ? '' : 's') + '. They show here once a card uses them.'); }
-  pgSel.clear();
-  $('pgname').value = ''; $('pgnew').hidden = true; $('pgstart').hidden = true; layerGroup = g.id; rememberGroup(g.id);
+  $('pgname').value = ''; $('pgnew').hidden = true; layerGroup = g.id; rememberGroup(g.id);
   if (genreFilter.length) setGenres([]); else drawGenreLayer();
 };
 $('pgadd').onclick = addPGroup;
-$('gedit').onclick = () => { genreEdit = !genreEdit; syncEdit(); drawGpick(); };
-$('pedit').onclick = () => { genreEdit = !genreEdit; syncEdit(); drawGenreLayer(); };
+$('gedit').onclick = () => { genreEdit = !genreEdit; markedTabs.clear(); syncEdit(); drawGpick(); };
+$('pedit').onclick = () => { genreEdit = !genreEdit; markedTabs.clear(); syncEdit(); drawGenreLayer(); };
 $('pgname').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addPGroup(); } };
-const openGenreLayer = async () => { layerGroup = null; genreEdit = false; syncEdit(); $('pgnew').hidden = true; $('pgstart').hidden = true; layerDefault = await defaultGroupFor(folderCtxId()); drawGenreLayer(); $('pbg').classList.add('on'); };
+const openGenreLayer = async () => { layerGroup = null; genreEdit = false; markedTabs.clear(); syncEdit(); $('pgnew').hidden = true; layerDefault = await defaultGroupFor(folderCtxId()); drawGenreLayer(); $('pbg').classList.add('on'); };
 const closeGenreLayer = () => $('pbg').classList.remove('on');
 $('pdone').onclick = closeGenreLayer;
 $('pclear').onclick = () => setGenres([]);
@@ -1101,7 +1090,7 @@ function nameHintSync() {
   }, 300);
 }
 $('name').addEventListener('input', nameHintSync);
-let genreEdit = false;
+let genreEdit = false; const markedTabs = new Set();
 function redrawGenreUI() { if ($('bg').classList.contains('on')) drawGpick(); if ($('pbg').classList.contains('on')) drawGenreLayer(); }
 function renameInline(chip, kind, id) {   // the tab itself turns into a text box; the keyboard comes up
   const cur = kind === 'group' ? regGroups.find(x => x.id === id) : regG.find(x => x.id === id); if (!cur) return;
@@ -1121,25 +1110,38 @@ function renameInline(chip, kind, id) {   // the tab itself turns into a text bo
   inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } else if (e.key === 'Escape') finish(false); };
   inp.onblur = () => finish(true); inp.oninput = () => { inp.size = Math.max(4, inp.value.length + 1); };
 }
-async function askDeleteGenre(g, chip) {   // first tap on x asks, second tap deletes
-  if (chip._armed) { chip._armed = false; await removeGenre(g); return; }
-  const n = (await all('items')).filter(i => (i.genres || []).includes(g.id)).length;
-  chip._armed = true; chip.classList.add('arm'); chip.textContent = 'Delete from ' + n + ' card' + (n === 1 ? '' : 's') + '? Tap ';
-  const x = document.createElement('span'); x.className = 'gx'; x.textContent = '✕'; chip.append(x);
-  setTimeout(() => { if (chip._armed) { chip._armed = false; redrawGenreUI(); } }, 4000);
+function toggleMark(id) { if (markedTabs.has(id)) markedTabs.delete(id); else markedTabs.add(id); redrawGenreUI(); }
+function renderMarkBar(after) {   // appears under the tabs once something is marked
+  document.querySelectorAll('.markbar').forEach(x => x.remove());
+  if (!genreEdit || !markedTabs.size) return;
+  const bar = document.createElement('div'); bar.className = 'markbar'; const t = document.createElement('span'); t.textContent = markedTabs.size + ' marked';
+  const act = document.createElement('span'); act.style.display = 'flex'; act.style.gap = '8px';
+  const clr = document.createElement('button'); clr.type = 'button'; clr.textContent = 'Clear'; clr.onclick = () => { markedTabs.clear(); redrawGenreUI(); };
+  const del = document.createElement('button'); del.type = 'button'; del.className = 'del'; del.textContent = 'Delete'; let armed = false, tm = null;
+  del.onclick = async () => {
+    if (!armed) {
+      const ids = [...markedTabs], n = (await all('items')).filter(i => (i.genres || []).some(x => markedTabs.has(x))).length;
+      armed = true; del.textContent = 'Delete ' + ids.length + ' tab' + (ids.length === 1 ? '' : 's') + ' from ' + n + ' card' + (n === 1 ? '' : 's') + '? Tap again';
+      tm = setTimeout(() => { armed = false; del.textContent = 'Delete'; }, 4500); return;
+    }
+    clearTimeout(tm); await removeGenres([...markedTabs]);
+  };
+  act.append(clr, del); bar.append(t, act); after.after(bar);
 }
-async function removeGenre(g) {
+async function removeGenres(ids) {   // one pass for everything marked, one Undo for all of it
   try {
-    const id = g.id, users = (await all('items')).filter(i => (i.genres || []).includes(id));
-    for (const i of users) await put('items', { ...i, genres: i.genres.filter(x => x !== id) });
-    await del('genres', id); if (view === 'g:' + id) view = null; await afterGenreEdit();
-    showUndo('Deleted "' + g.name + '" from ' + users.length + ' card' + (users.length === 1 ? '' : 's'), async () => {
-      await put('genres', g); const ids = new Set(users.map(u => u.id));
-      for (const i of await all('items')) if (ids.has(i.id) && !(i.genres || []).includes(id)) await put('items', { ...i, genres: [...(i.genres || []), id] });
-      if ($('bg').classList.contains('on') && editing && ids.has(editing.it.id)) sheetG.add(id);
+    const gone = regG.filter(g => ids.includes(g.id)), idset = new Set(ids), items = (await all('items')).filter(i => (i.genres || []).some(x => idset.has(x)));
+    const removed = new Map(items.map(i => [i.id, (i.genres || []).filter(x => idset.has(x))]));
+    for (const i of items) await put('items', { ...i, genres: i.genres.filter(x => !idset.has(x)) });
+    for (const g of gone) await del('genres', g.id);
+    markedTabs.clear(); if (view && String(view).startsWith('g:') && idset.has(view.slice(2))) view = null; await afterGenreEdit();
+    showUndo('Deleted ' + gone.length + ' tab' + (gone.length === 1 ? '' : 's') + ' from ' + items.length + ' card' + (items.length === 1 ? '' : 's'), async () => {
+      for (const g of gone) await put('genres', g);
+      for (const i of await all('items')) { const back = removed.get(i.id); if (back) { const have = new Set(i.genres || []); await put('items', { ...i, genres: [...(i.genres || []), ...back.filter(x => !have.has(x))] }); } }
+      if ($('bg').classList.contains('on') && editing && removed.has(editing.it.id)) removed.get(editing.it.id).forEach(x => sheetG.add(x));
       await afterGenreEdit();
     });
-  } catch (e) { logErr('delete-tab', e); toast('Could not delete the tab.'); }
+  } catch (e) { logErr('delete-tabs', e); toast('Could not delete the tabs.'); }
 }
 async function askDeleteGroup(id, chip) {
   if (chip._armed) { chip._armed = false; await removeGroup(id); return; }
@@ -1242,11 +1244,11 @@ function drawGpick() {
   if (!mine.length) { const s = document.createElement('span'); s.className = 'gempty'; s.textContent = regG.length ? 'No genres in this group yet. Add one below.' : 'No genres yet. Add one below.'; b.append(s); return; }
   mine.forEach(g => {
     const t = document.createElement('button'); t.type = 'button'; t.className = 'gtog' + (sheetG.has(g.id) ? ' on' : ''); t.textContent = g.name; t.dataset.gid = g.id;
-    if (genreEdit) { t.classList.add('editing'); const x = document.createElement('span'); x.className = 'gx'; x.textContent = '✕'; t.append(x); }
-    t.onclick = e => { if (genreEdit) { if (e.target.classList.contains('gx')) askDeleteGenre(g, t); else renameInline(t, 'genre', g.id); return; } if (sheetG.has(g.id)) sheetG.delete(g.id); else sheetG.add(g.id); drawGpick(); };   // only this card changes
+    if (genreEdit) { t.classList.add('editing'); if (markedTabs.has(g.id)) t.classList.add('marked'); const x = document.createElement('span'); x.className = 'gx'; x.textContent = markedTabs.has(g.id) ? '↺' : '✕'; t.append(x); }
+    t.onclick = e => { if (genreEdit) { if (e.target.classList.contains('gx')) toggleMark(g.id); else renameInline(t, 'genre', g.id); return; } if (sheetG.has(g.id)) sheetG.delete(g.id); else sheetG.add(g.id); drawGpick(); };   // only this card changes
     b.append(t);
   });
-  chipReorder(b, drawGpick);
+  chipReorder(b, drawGpick); renderMarkBar(b);
 }
 
 // Day 17: hold a genre tab, then drag it to a new place inside its group, or onto a group tab to move it there. Release to keep it.
@@ -1461,10 +1463,15 @@ $('fsave').onclick = async () => {
 };
 $('fdel').onclick = async () => {
   if (!editingFolder) return;
-  if (!fArmed) { fArmed = true; $('fdel').textContent = 'Confirm delete'; $('ferr').textContent = 'Its cards are kept in All cards, and folders inside it move up one level. Tap Confirm delete to proceed.'; return; }
+  if (!fArmed) {
+    const up0 = parentOf(editingFolder), pf = up0 ? (await all('folders')).find(f => f.id === up0) : null;
+    fArmed = true; $('fdel').textContent = 'Confirm delete';
+    $('ferr').textContent = 'No card is deleted. Its cards move up into ' + (pf ? '"' + pf.name + '"' : 'All cards (this folder is at the top level)') + ', and folders inside it move up one level. Tap Confirm delete to proceed.'; return;
+  }
   try {
     const id = editingFolder.id, up = parentOf(editingFolder);
-    for (const p of await all('placements')) if (folderOf(p) === id) await put('placements', { ...p, folderId: null });
+    const pls = await all('placements'), inParent = new Set(pls.filter(p => folderOf(p) === up).map(p => p.itemId));
+    for (const p of pls) if (folderOf(p) === id) { if (up && inParent.has(p.itemId)) await del('placements', p.id); else await put('placements', { ...p, folderId: up }); }   // a card already in the parent is not listed twice
     for (const f of await all('folders')) if (parentOf(f) === id) await put('folders', { ...f, parentId: up });
     await del('folders', id);
     view = up; closeFolderSheet(); render();
@@ -1594,7 +1601,7 @@ function openSheet(p, it, auto) {
   sheetRating = it ? it.rating || 0 : 0; drawRating();
   $('gnew').value = '';
   sheetGroup = null;
-  genreEdit = false; syncEdit();
+  genreEdit = false; markedTabs.clear(); syncEdit();
   Promise.all([all('genres'), all('groups')]).then(async ([gs, gr]) => {
     regG = gs; regGroups = gr;
     if (sheetGroup === null && ![...sheetG].some(id => gs.some(g => g.id === id))) { const d = await defaultGroupFor(folderCtxId()); if (d !== null && (d === '' || gr.some(x => x.id === d))) sheetGroup = d; }   // a card with no genres yet opens on this folder's usual group
