@@ -285,6 +285,7 @@ button.chip{border:0;font:inherit;font-size:12px;cursor:pointer}
   </div>
   </div>
 </div>
+<div class="gempty" id="qhint" hidden style="margin:2px 18px 0"></div>
 <main id="main"></main>
 
 <div class="sheet-bg" id="bg">
@@ -506,9 +507,9 @@ async function migrateImages() {   // moves old cards' pictures over one at a ti
         await imgPut(i.id, i.image);
         const back = await req(db.transaction('images').objectStore('images').get(i.id));
         if (back && back.blob && back.blob.size === i.image.size) await stripImage(i.id);
-      } catch (e) {}
+      } catch (e) { logErr('migrateImages', e); }
     }
-  } catch (e) {}
+  } catch (e) { logErr('migrateImages', e); }
 }
 
 function openDB() {
@@ -598,6 +599,7 @@ async function render() {
   if (backNav) { backNav = false; if (lastRenderKey !== viewKey()) { const y = scrollMemo.get(viewKey()); if (y) window.scrollTo(0, y); } }
   lastRenderKey = viewKey();
   saveState(); fabSync();
+  searchHint().catch(() => { $('qhint').hidden = true; });
   { const ms = Math.round(performance.now() - _t0); if (ms > 800) logErr('slow-render', ms + ' ms in ' + viewMode + ' view'); }
 }
 function fabSync() { const f = $('fab'); if (!f) return; f.hidden = !(view !== null || window.scrollY > 400) || selecting; if (f.hidden) $('fabmenu').hidden = true; }
@@ -643,11 +645,11 @@ async function renderInner() {
         try {
           for (const i of need) {
             const src = await imgGet(i); if (!src) { noThumb.add(i.id); continue; }
-            const thumb = await shrink(src, 320);
+            const thumb = await shrink(src, 240);
             const cur = await req(db.transaction('items').objectStore('items').get(i.id));
             if (cur && !cur.thumb) await put('items', { ...cur, thumb });
           }
-        } catch (e) {}
+        } catch (e) { logErr('renderInner', e); }
         migrating = false; render();
       })();
     }
@@ -719,6 +721,7 @@ async function renderInner() {
   let shown = genreFilter.length ? inView.filter(p => genreFilter.every(g => gidsOf(p).includes(g))) : inView.slice();   // several genres = cards that have all of them
   // Day 13: search looks at card names only; genres are filtered with the Genres button
   if (sq) shown = shown.filter(p => nameOf(p).toLowerCase().replace(/\uFE0F/g, '').includes(sq));
+  shownIds = new Set(shown.map(p => p.itemId));
   if (sortMode === 'name') shown.sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
   else if (sortMode === 'rating') shown.sort((a, b) => ratingOf(b) - ratingOf(a) || nameOf(a).localeCompare(nameOf(b)));   // Highest tier first; unrated cards last
   else if (sortMode === 'genre') shown.sort((a, b) => (genreOf(a) || '\uffff').localeCompare(genreOf(b) || '\uffff') || nameOf(a).localeCompare(nameOf(b)));
@@ -763,8 +766,9 @@ async function renderInner() {
     const txt = document.createElement('div'); txt.className = 'grow';
     const n = document.createElement('div'); n.className = 'name'; n.textContent = it.name + (linkCount.get(p.itemId) > 1 ? ' 🔗' : '');
     txt.append(n);
-    if (it.rating) { txt.append(starsEl(it.rating)); const rb = document.createElement('span'); rb.className = 'rbadge'; rb.textContent = '★' + it.rating; rb.setAttribute('aria-label', it.rating + ' out of 5 stars'); txt.append(rb); }   // Day 17: short rating shown where the five stars do not fit
-    const gl = gidsOf(p);
+    const light = /^(mini|tile)/.test(viewMode), plain = light || viewMode === 'compact';   // Day 18: dense views only build what they show
+    if (it.rating) { if (!light) txt.append(starsEl(it.rating)); if (light) { const rb = document.createElement('span'); rb.className = 'rbadge'; rb.textContent = '★' + it.rating; rb.setAttribute('aria-label', it.rating + ' out of 5 stars'); txt.append(rb); } }   // Day 17: short rating shown where the five stars do not fit
+    const gl = light ? [] : gidsOf(p);
     if (gl.length) {
       const cs = document.createElement('div'); cs.className = 'chips';
       gl.forEach(id => {
@@ -774,7 +778,7 @@ async function renderInner() {
       });
       txt.append(cs);
     }
-    const lks = linksOf(it);   // Day 15: up to 3 links on the card, each shown by its name (or site name) with a Copy button
+    const lks = plain ? [] : linksOf(it);   // Day 15: up to 3 links on the card, each shown by its name (or site name) with a Copy button
     lks.forEach(l => {
       const full = fixUrl(l.url);   // older links saved without https:// would otherwise be read as a path inside this app
       const lr = document.createElement('div'); lr.className = 'linkrow';
@@ -784,7 +788,7 @@ async function renderInner() {
       cp.onclick = async e => { e.stopPropagation(); if (selecting) return; toast((await copyText(full)) ? 'Link copied' : 'Could not copy the link'); };
       lr.append(a, cp); txt.append(lr);
     });
-    if (it.memo) { const m = document.createElement('div'); m.className = 'memo'; m.textContent = it.memo; txt.append(m); }
+    if (it.memo && !plain) { const m = document.createElement('div'); m.className = 'memo'; m.textContent = it.memo; txt.append(m); }
     if (selecting) {
       const cb = document.createElement('div'); cb.className = 'cbox' + (selected.has(p.id) ? ' on' : ''); cb.textContent = selected.has(p.id) ? '✓' : '';
       rw.onclick = e => {
@@ -799,7 +803,8 @@ async function renderInner() {
     mv.setAttribute('aria-label', 'Move ' + it.name + ' to a folder');
     mv.onclick = () => { if (document.querySelector('.sheet-bg.on')) return; openMoveSheet(p, folders); };
     rw._move = () => { if (document.querySelector('.sheet-bg.on')) return; openMoveSheet(p, folders); };
-    rw.append(th, txt, mv); list.append(rw);
+    if (/^tile/.test(viewMode)) rw.append(th, txt); else rw.append(th, txt, mv);
+    list.append(rw);
   };
   // Day 6: draw cards in batches; the next batch loads as you scroll near the end
   const key = [view, genreFilter, sq, sortMode, viewMode].join('|');
@@ -952,19 +957,62 @@ function renderBackup(main) {
     main.append(i);
   }
 }
+function markBackupDone(total) { try { localStorage.setItem('cc-backup', String(Date.now())); localStorage.setItem('cc-backup-n', String(total)); } catch (e) {} render(); }
+async function saveFiles(list) {   // must be called straight from a tap: the iPhone only opens its share menu for a fresh tap
+  if (navigator.canShare && navigator.canShare({ files: list })) { await navigator.share({ files: list, title: list[0].name }); return true; }
+  for (const file of list) {
+    const a = document.createElement('a'), u = URL.createObjectURL(file); a.href = u; a.download = file.name;
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 10000);
+    await new Promise(r => setTimeout(r, 400));
+  }
+  return false;   // started, but nothing confirms it was kept
+}
+function showBackupSheet(files, total, skipped) {
+  document.getElementById('bkbg')?.remove();
+  const bg = document.createElement('div'); bg.className = 'sheet-bg on'; bg.id = 'bkbg';
+  const sh = document.createElement('div'); sh.className = 'sheet'; sh.setAttribute('role', 'dialog'); sh.setAttribute('aria-modal', 'true'); bg.append(sh);
+  const h = document.createElement('h2'); h.textContent = 'Backup ready'; sh.append(h);
+  const mb = f => (f.size / 1e6).toFixed(1) + ' MB';
+  const p = document.createElement('div'); p.className = 'hint'; p.style.margin = '0 0 12px';
+  p.textContent = total + ' card' + (total === 1 ? '' : 's') + ' in ' + files.length + ' file' + (files.length === 1 ? '' : 's') + ' (' + (files.reduce((a, f) => a + f.size, 0) / 1e6).toFixed(0) + ' MB). It is not saved until you tap Save and pick Files or iCloud Drive.';
+  sh.append(p);
+  if (skipped.length) { const sk = document.createElement('div'); sk.className = 'hint'; sk.style.margin = '0 0 12px'; sk.textContent = 'Picture unreadable on ' + skipped.length + ': ' + skipped.slice(0, 3).join(', ') + (skipped.length > 3 ? '…' : ''); sh.append(sk); }
+  const saved = new Set(), msg = document.createElement('div'); msg.className = 'hint'; msg.style.margin = '8px 0 0';
+  const finish = () => { markBackupDone(total); toast('Backup saved'); close(true); };
+  const close = ok => { bg.remove(); if (!ok && saved.size < files.length) toast('Backup not saved yet'); };
+  const all1 = document.createElement('button'); all1.type = 'button'; all1.className = 'save'; all1.id = 'bkAll'; all1.style.width = '100%'; all1.textContent = files.length > 1 ? 'Save all ' + files.length + ' files' : 'Save';
+  all1.onclick = async () => {
+    try { const ok = await saveFiles(files); if (ok) { files.forEach((_, i) => saved.add(i)); finish(); } else msg.textContent = 'If your browser asked to download, allow it. To be sure, save each file with the buttons below.'; }
+    catch (e) { if (e && e.name === 'AbortError') return; logErr('backup-share', e); msg.textContent = 'The share menu would not open for all files at once. Save them one at a time below.'; list.hidden = false; }
+  };
+  sh.append(all1, msg);
+  const list = document.createElement('div'); list.hidden = files.length < 2; list.style.marginTop = '12px';
+  const lh = document.createElement('div'); lh.className = 'hint'; lh.textContent = files.length > 1 ? 'Or save one file at a time' : ''; list.append(lh);
+  files.forEach((f, i) => {
+    const r = document.createElement('div'); r.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:8px';
+    const t = document.createElement('span'); t.style.fontSize = '14px'; t.textContent = 'Part ' + (i + 1) + ' of ' + files.length + ' · ' + mb(f);
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'cancel'; b.textContent = 'Save'; b.dataset.part = i;
+    b.onclick = async () => { try { const ok = await saveFiles([f]); if (ok) { saved.add(i); b.textContent = 'Saved ✓'; b.disabled = true; if (saved.size === files.length) finish(); } } catch (e) { if (!(e && e.name === 'AbortError')) { logErr('backup-share', e); msg.textContent = 'Could not open the share menu for that file.'; } } };
+    r.append(t, b); list.append(r);
+  });
+  sh.append(list);
+  const act = document.createElement('div'); act.className = 'actions'; act.style.marginTop = '14px';
+  const cl = document.createElement('button'); cl.type = 'button'; cl.className = 'cancel'; cl.textContent = 'Close'; cl.onclick = () => close(false); act.append(cl); sh.append(act);
+  document.body.append(bg);
+}
 async function doBackup() {
   toast('Preparing backup…');
   const skipped = [];
   try {
     // Cards are written in parts of about 12 MB so an older iPhone never has to hold one huge file.
-    // Day 17: each part is turned into a file-like block as soon as it is full, so memory stays flat however many cards there are
+    // Each part becomes a file-like block as soon as it is full, so memory stays flat however many cards there are.
     const LIMIT = 12e6, blobs = [], stamp = new Date().toISOString().slice(0, 10);
     const rest = { placements: await all('placements'), folders: await all('folders'), genres: await all('genres'), groups: await all('groups') };
     let cur = [], size = 0, total = 0;
     const flush = () => { blobs.push(new Blob([JSON.stringify({ app: 'conceptcards', v: 1, at: Date.now(), part: blobs.length + 1, items: cur, ...(blobs.length === 0 ? rest : {}) })], { type: 'application/json' })); cur = []; size = 0; };
     for (const it of await all('items')) {
       const { thumb, image: legacy, hasImg, ...rest } = it;   // thumbnails are rebuilt on restore
-      let image = legacy; if (!image && hasImg) { try { image = await imgGet(it); } catch (e) {} if (!image) skipped.push(it.name || it.id); }
+      let image = legacy; if (!image && hasImg) { try { image = await imgGet(it); } catch (e) { logErr('backup-picture', e); } if (!image) skipped.push(it.name || it.id); }
       let rec = rest;
       if (image) {
         try {
@@ -973,29 +1021,16 @@ async function doBackup() {
           else { const u = await blobToURL(image); if (!u || u.length < 40) throw new Error('empty image'); rec = { ...rest, image: u }; }
         } catch (e) { skipped.push(it.name || it.id); }   // keep the card's text, skip only the broken picture
       }
-      if (it.nx) { const xs = []; for (let k = 1; k <= it.nx; k++) { try { const r = await imgRec(it.id + ':' + k); if (r && r.blob) xs.push(await blobToURL(r.blob)); } catch (e) {} } if (xs.length) rec = { ...rec, extras: xs }; }
+      if (it.nx) { const xs = []; for (let k = 1; k <= it.nx; k++) { try { const r = await imgRec(it.id + ':' + k); if (r && r.blob) xs.push(await blobToURL(r.blob)); } catch (e) { logErr('backup-extra', e); } } if (xs.length) rec = { ...rec, extras: xs }; }
       const sz = (rec.image ? rec.image.length : 0) + (rec.extras ? rec.extras.reduce((a, u) => a + u.length, 0) : 0) + 600;
       if (cur.length && size + sz > LIMIT) flush();
       cur.push(rec); size += sz; total++;
+      if (total % 25 === 0) toast('Preparing backup… ' + total + ' cards');
     }
     if (cur.length || !blobs.length) flush();
     const files = blobs.map((bl, i) => new File([bl], 'concept-cards-' + stamp + (blobs.length > 1 ? '-part' + (i + 1) + 'of' + blobs.length : '') + '.json', { type: 'application/json' }));
-    let done = false;
-    if (navigator.canShare && navigator.canShare({ files })) {
-      try { await navigator.share({ files, title: files[0].name }); done = true; } catch (e) { if (e && e.name === 'AbortError') return; }
-    }
-    if (!done) {
-      for (const file of files) {
-        const a = document.createElement('a'), u = URL.createObjectURL(file); a.href = u; a.download = file.name;
-        document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 10000);
-        await new Promise(r => setTimeout(r, 400));
-      }
-    }
-    try { localStorage.setItem('cc-backup', String(Date.now())); localStorage.setItem('cc-backup-n', String(total)); } catch (e) {}
-    let msg = 'Backup ready: ' + total + ' card' + (total === 1 ? '' : 's') + (files.length > 1 ? ' in ' + files.length + ' files' : '');
-    if (skipped.length) msg += '. Picture unreadable on ' + skipped.length + ': ' + skipped.slice(0, 3).join(', ') + (skipped.length > 3 ? '…' : '');
-    toast(msg); render();
-  } catch (e) { toast('Could not make the backup: ' + ((e && (e.name || e.message)) || 'unknown error')); }
+    showBackupSheet(files, total, skipped);   // saving needs a fresh tap, so it happens from this sheet
+  } catch (e) { logErr('backup', e); toast('Could not make the backup: ' + ((e && (e.name || e.message)) || 'unknown error')); }
 }
 $('rfile').onchange = async e => {
   const picked = [...e.target.files]; e.target.value = ''; if (!picked.length) return;
@@ -1060,20 +1095,20 @@ async function defaultGroupFor(fid) {
   try {
     const fs = await all('folders'); let f = fid ? fs.find(x => x.id === fid) : null, hops = 0;
     while (f && hops++ < 20) { if (f.grp !== undefined && f.grp !== null) return f.grp; f = fs.find(x => x.id === parentOf(f)); }
-  } catch (e) {}
+  } catch (e) { logErr('defaultGroupFor', e); }
   try { const v = localStorage.getItem('cc-lastgroup'); return v === null ? null : v; } catch (e) { return null; }
 }
 async function rememberGroup(id) {
   try {
     localStorage.setItem('cc-lastgroup', id || ''); const fid = folderCtxId();
     if (fid) { const f = (await all('folders')).find(x => x.id === fid); if (f && f.grp !== (id || '')) await put('folders', { ...f, grp: id || '' }); }
-  } catch (e) {}
+  } catch (e) { logErr('rememberGroup', e); }
 }
 const normName = x => String(x || '').normalize('NFKC').replace(/[\u2B50\uFE0F]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 let nameIdx = null, nhT = null;
 async function ensureNames() {   // a light list of card names, read once and refreshed after any card is saved
   if (nameIdx) return nameIdx; const arr = [];
-  await new Promise((ok, no) => { const rq = db.transaction('items').objectStore('items').openCursor(); rq.onsuccess = () => { const c = rq.result; if (c) { arr.push({ id: c.value.id, n: normName(c.value.name) }); c.continue(); } else ok(); }; rq.onerror = () => no(rq.error); });
+  await new Promise((ok, no) => { const rq = db.transaction('items').objectStore('items').openCursor(); rq.onsuccess = () => { const c = rq.result; if (c) { arr.push({ id: c.value.id, n: normName(c.value.name), name: c.value.name }); c.continue(); } else ok(); }; rq.onerror = () => no(rq.error); });
   return (nameIdx = arr);
 }
 function nameHintSync() {
@@ -1091,6 +1126,23 @@ function nameHintSync() {
 }
 $('name').addEventListener('input', nameHintSync);
 let genreEdit = false; const markedTabs = new Set();
+let shownIds = new Set();
+async function searchHint() {   // while searching inside a folder, say when the same name also exists somewhere else
+  const el = $('qhint'), q = normName(sq);
+  if (q.length < 2 || view === 'all') { el.hidden = true; return; }
+  const idx = await ensureNames(); const hit = idx.filter(x => x.n.includes(q) && !shownIds.has(x.id)).sort((a, b) => (b.n === q) - (a.n === q) || a.n.length - b.n.length);
+  if (!hit.length) { el.hidden = true; return; }
+  const [pls, fls] = await Promise.all([all('placements'), all('folders')]);
+  const info = id => { const ps = pls.filter(p => p.itemId === id), p = ps.find(x => folderOf(x) !== view) || ps[0]; const fid = p ? folderOf(p) : null; let f = fid ? fls.find(x => x.id === fid) : null, hops = 0; const out = []; while (f && hops++ < 20) { out.unshift(f.name); f = fls.find(x => x.id === parentOf(f)); } return { fid, path: out.length ? out.join(' › ') : 'All cards' }; };
+  el.textContent = 'Also found elsewhere: ';
+  hit.slice(0, 2).forEach((h, i) => {
+    const inf = info(h.id), a = document.createElement('button'); a.type = 'button'; a.textContent = h.name + ' (' + inf.path + ')'; a.style.cssText = 'border:0;background:none;color:var(--accent);font:inherit;padding:0;text-decoration:underline';
+    a.onclick = async () => { view = inf.fid || 'all'; await render(); $('q').value = h.name; qSync(); sq = normName(h.name); await render(); };
+    if (i) el.append(', '); el.append(a);
+  });
+  if (hit.length > 2) el.append(' and ' + (hit.length - 2) + ' more');
+  el.hidden = false;
+}
 function redrawGenreUI() { if ($('bg').classList.contains('on')) drawGpick(); if ($('pbg').classList.contains('on')) drawGenreLayer(); }
 function renameInline(chip, kind, id) {   // the tab itself turns into a text box; the keyboard comes up
   const cur = kind === 'group' ? regGroups.find(x => x.id === id) : regG.find(x => x.id === id); if (!cur) return;
@@ -1190,12 +1242,6 @@ async function afterGenreEdit() {
   if ($('bg').classList.contains('on')) drawGpick();
   await render(); if ($('pbg').classList.contains('on')) drawGenreLayer();
 }
-function openGenreEditor(g) {
-  editingGenre = g; const gsel = $('ggroup'); gsel.textContent = '';
-  [['', unLabel()], ...regGroups.slice().sort((a, b) => a.name.localeCompare(b.name)).map(x => [x.id, x.name])].forEach(([v, l]) => { const o = document.createElement('option'); o.value = v; o.textContent = l; gsel.append(o); });
-  gsel.value = gidOf(g); gReset(); $('gname').value = g.name; $('gerr').textContent = ''; $('gbg').classList.add('on');
-}
-const openGroupEditor = id => { if (!id) { openGroupSheet('', unLabel()); return; } const g = regGroups.find(x => x.id === id); if (g) openGroupSheet(g.id, g.name); };
 function groupChips(box, cur, showUn, pick, onNew) {
   box.textContent = '';
   const add = (id, label, dash) => {
@@ -1504,7 +1550,7 @@ function openMoveSheet(p, folders) {
     const c = document.createElement('span'); c.className = 'ck'; c.textContent = folderOf(p) === id ? '✓' : '';
     b.append(l, c);
     b.onclick = async () => {
-      try { await put('placements', { ...movingPlacement, folderId: id }); } catch (e) {}
+      try { await put('placements', { ...movingPlacement, folderId: id }); } catch (e) { logErr('openMoveSheet', e); }
       closeMoveSheet(); render();
     };
     box.append(b);
@@ -1580,7 +1626,7 @@ async function saveDraft() {
   writeDraft(o);   // text first, straight away
   if (imgVer !== draftImgVer) {   // the picture is added once it is encoded
     const v = imgVer, blob = pickedBlob; let u = null;
-    if (blob) { try { u = await blobToURL(blob); } catch (e) {} }
+    if (blob) { try { u = await blobToURL(blob); } catch (e) { logErr('saveDraft', e); } }
     if (!$('bg').classList.contains('on') || editing) return;
     draftImg = u; draftImgVer = v; writeDraft(o);
   }
@@ -1640,7 +1686,7 @@ async function autoSave() {
   const st = formState(); saving = true;
   try {
     const it = editing.it, blob = pickedBlob, cv = coverBlob || blob;
-    const thumb = await fresh(cv ? await shrink(cv, 320) : it.thumb);
+    const thumb = await fresh(cv ? await shrink(cv, 240) : it.thumb);
     const img = blob || it.image || null;   // an old card may still hold its picture inside: move it out now
     if (img) await imgPut(it.id, img);
     let nx = it.nx || 0, xv = extrasVer;
@@ -1722,7 +1768,7 @@ $('save').onclick = async () => {
   try {
     const memo = $('memo').value.trim(), links = linksToSave(), genres = [...sheetG];
     if (editing) {
-      const thumb = pickedBlob ? await shrink(pickedBlob, 320) : editing.it.thumb;
+      const thumb = pickedBlob ? await shrink(pickedBlob, 240) : editing.it.thumb;
       const img = pickedBlob || editing.it.image || null; if (img) await imgPut(editing.it.id, img);
       const n = { ...editing.it, name, links, memo, genres, rating: sheetRating, hasImg: !!(img || editing.it.hasImg), thumb }; delete n.image; delete n.url;
       await put('items', n);
@@ -1730,7 +1776,7 @@ $('save').onclick = async () => {
       const id = uid();
       if (pickedBlob) await imgPut(id, pickedBlob);
       for (let k = 0; k < sheetExtras.length; k++) await imgPut(id + ':' + (k + 1), sheetExtras[k]);
-      await put('items', { id, name, links, memo, genres, rating: sheetRating, hasImg: !!pickedBlob, nx: sheetExtras.length, thumb: pickedBlob ? await shrink(coverBlob || pickedBlob, 320) : null, createdAt: Date.now() });
+      await put('items', { id, name, links, memo, genres, rating: sheetRating, hasImg: !!pickedBlob, nx: sheetExtras.length, thumb: pickedBlob ? await shrink(coverBlob || pickedBlob, 240) : null, createdAt: Date.now() });
       await put('placements', { id: uid(), itemId: id, parentId: null, folderId: view && view !== 'all' && !view.startsWith('g:') ? view : null, order: Date.now() });
     }
     clearDraft(); closeSheet(); render();
@@ -1746,7 +1792,7 @@ $('del').onclick = async () => {
   if (!delArmed) { delArmed = true; $('del').textContent = 'Confirm delete'; $('err').textContent = msg + ' Tap Confirm delete to proceed.'; return; }
   try {
     await del('placements', editing.p.id);
-    if (!others.length) { await del('items', editing.it.id); try { await del('images', editing.it.id); for (let k = 1; k <= (editing.it.nx || 0); k++) await del('images', editing.it.id + ':' + k); } catch (e) {} }
+    if (!others.length) { await del('items', editing.it.id); try { await del('images', editing.it.id); for (let k = 1; k <= (editing.it.nx || 0); k++) await del('images', editing.it.id + ':' + k); } catch (e) { logErr('clipMessage', e); } }
     closeSheet(); render();
   } catch (e) { $('err').textContent = 'Could not delete the card.'; }
 };
@@ -1876,7 +1922,7 @@ async function openCrop(blob) {
     const bmp = await createImageBitmap(blob);
     crop = { bmp, base: Math.max(300 / bmp.width, 300 / bmp.height), zoom: 1, ox: 0, oy: 0 };
     $('zoom').value = 1; drawCrop(); $('cbg').classList.add('on');
-  } catch (e) {}
+  } catch (e) { logErr('openCrop', e); }
 }
 function drawCrop() {
   const { bmp, base, zoom } = crop, w = bmp.width * base * zoom, h = bmp.height * base * zoom;
@@ -1994,7 +2040,7 @@ async function endDrag(cancelled) {
   const d = drag; drag = null;
   clearInterval(d.timer); d.clone.remove(); d.row.classList.remove('ghost'); clearMarks();
   justDragged = true; setTimeout(() => { justDragged = false; }, 80);
-  if (!cancelled && d.target) { try { await applyDrop(d); } catch (e) {} }
+  if (!cancelled && d.target) { try { await applyDrop(d); } catch (e) { logErr('endDrag', e); } }
   render();
 }
 
